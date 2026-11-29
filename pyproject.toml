@@ -1,0 +1,37 @@
+[project]
+name = "drive-fleet-reliability"
+version = "0.1.0"
+description = "Fleet reliability analysis on Backblaze Drive Stats: a censored hazard model by drive age and an ECOD detector by drive model, each measured on held-out quarters."
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "duckdb>=2.0.1",
+    "lifelines>=0.30.3",
+    "pyod>=3.6.9",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "mypy",
+    "ruff>=0.16.10",
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["F", "E", "W", "I", "B", "UP", "C4", "SIM", "RUF", "BLE"]
+ignore = ["E501", "RUF022", "SIM108"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+
+[tool.mypy]
+files = ["src", "tests"]
+mypy_path = "src"
+ignore_missing_imports = true
