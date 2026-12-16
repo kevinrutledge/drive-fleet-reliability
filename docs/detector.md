@@ -43,7 +43,7 @@ On the same split, Backblaze's rule flags **289,326 checkpoints**, catching **71
 
 Three limits bound these results:
 
-- **Hardware and telemetry:** The evaluation covers hard drives and SMART counters, not the error-management step counts of the Micron paper.
+- **Hardware and telemetry:** The evaluation covers hard drives and SMART counters, not SSD firmware error-management counts.
 - **Failure label:** A failure within 30 days is Backblaze's failure flag, not a failure analysis.
 - **Per-attribute scores:** ECOD computes per-attribute scores that show which counter drove a flag, but those scores are not yet reported per drive.
 

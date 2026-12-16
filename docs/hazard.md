@@ -57,4 +57,4 @@ Two candidate explanations for the remaining error have not been tested:
 
 ## Limits of the Data
 
-Two limits bound these findings. First, the fleet consists mostly of hard drives, with SSD boot drives a small share, and the data contains SMART attributes rather than the error-management step counts of the Micron paper. Second, one fleet's practice of retiring drives shapes the old ages.
+Two limits bound these findings. First, the fleet consists mostly of hard drives, with SSD boot drives a small share, and the data contains SMART attributes rather than SSD firmware error-management counts. Second, one fleet's practice of retiring drives shapes the old ages.
