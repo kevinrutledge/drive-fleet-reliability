@@ -140,29 +140,57 @@ def build_checkpoints(quarters: list[Path], out: Path) -> dict[str, int]:
 
 
 def wilson(hits: int, n: int, z: float = WILSON_Z_95) -> tuple[float, float]:
-    """Return the Wilson score interval for ``hits`` successes out of ``n`` trials."""
+    """Return the Wilson score interval for ``hits`` successes out of ``n`` trials.
+
+    Returns ``(0.0, 1.0)`` when ``n == 0`` so an empty denominator stays bounded.
+
+    Examples:
+        wilson(0, 0) -> (0.0, 1.0)
+        wilson(10, 10) -> (~0.722, 1.0)
+    """
+    # Zero trials carry no information about the rate, so return the full unit interval.
     if n == 0:
         return 0.0, 1.0
+
     proportion = hits / n
-    z_sq = z * z
-    denominator = 1.0 + z_sq / n
-    center = proportion + z_sq / (2 * n)
-    spread = z * math.sqrt(proportion * (1.0 - proportion) / n + z_sq / (4 * n * n))
-    return (center - spread) / denominator, (center + spread) / denominator
+    z_squared = z * z
+    denominator = 1.0 + z_squared / n
+    center = proportion + z_squared / (2 * n)
+    variance_term = proportion * (1.0 - proportion) / n + z_squared / (4 * n * n)
+    spread = z * math.sqrt(variance_term)
+
+    lower_bound = (center - spread) / denominator
+    upper_bound = (center + spread) / denominator
+
+    return lower_bound, upper_bound
 
 
 def rank_descending(scores: np.ndarray) -> np.ndarray:
     """Return indices sorted by descending score with deterministic index tie-breaking."""
-    return np.asarray(np.lexsort((np.arange(len(scores)), -scores)), dtype=int)
+    tie_breaker = np.arange(len(scores))
+    sorted_indices = np.lexsort((tie_breaker, -scores))
+
+    return np.asarray(sorted_indices, dtype=int)
 
 
 def average_precision(scores: np.ndarray, labels: np.ndarray) -> float:
-    """Return mean precision at each positive rank under deterministic tie-breaking."""
-    ranked_labels = labels[rank_descending(scores)]
+    """Return mean precision at each positive rank under deterministic tie-breaking.
+
+    Returns ``nan`` when ``labels`` contains zero positives.
+    """
+    sorted_indices = rank_descending(scores)
+    ranked_labels = labels[sorted_indices]
+
+    # Average precision is undefined with zero positives; return NaN rather than dividing by zero.
     if ranked_labels.sum() == 0:
         return float("nan")
-    precision_at_k = np.cumsum(ranked_labels) / np.arange(1, len(ranked_labels) + 1)
-    return float(precision_at_k[ranked_labels == 1].mean())
+
+    cumulative_hits = np.cumsum(ranked_labels)
+    ranks = np.arange(1, len(ranked_labels) + 1)
+    precision_at_rank = cumulative_hits / ranks
+    positive_precisions = precision_at_rank[ranked_labels == 1]
+
+    return float(positive_precisions.mean())
 
 
 def caught_at(scores: np.ndarray, labels: np.ndarray, ks: list[int]) -> list[int]:
@@ -191,6 +219,42 @@ def load_checkpoints(path: Path, columns: list[str]) -> tuple[np.ndarray, np.nda
     )
 
 
+def score_single_model(
+    model_name: str,
+    model_fit_features: np.ndarray,
+    model_eval_features: np.ndarray,
+    labels: np.ndarray,
+    rule_indices: list[int],
+) -> Score:
+    detector = ECOD()
+    detector.fit(model_fit_features)
+    ecod_scores = np.asarray(detector.decision_function(model_eval_features), dtype=float)
+
+    # Invert log1p to recover non-negative SMART counter counts for Backblaze's rule baseline.
+    rule_counts = np.expm1(model_eval_features[:, rule_indices])
+    rule_flagged = (rule_counts > 0).any(axis=1)
+    counter_sum = rule_counts.sum(axis=1)
+
+    rule_flag_count = int(rule_flagged.sum())
+    budget_counts = [max(1, round(budget * len(labels))) for budget in BUDGETS]
+    top_at_rule_budget = rank_descending(ecod_scores)[:rule_flag_count]
+
+    return Score(
+        model=model_name,
+        rows=len(labels),
+        failures=int(labels.sum()),
+        flagged=rule_flag_count,
+        rule_caught=int(labels[rule_flagged].sum()),
+        ecod_caught=int(labels[top_at_rule_budget].sum()),
+        ecod_average_precision=average_precision(ecod_scores, labels),
+        sum_average_precision=average_precision(counter_sum, labels),
+        base_rate=float(labels.mean()),
+        ecod_caught_at=caught_at(ecod_scores, labels, budget_counts),
+        sum_caught_at=caught_at(counter_sum, labels, budget_counts),
+        flagged_at=budget_counts,
+    )
+
+
 def score_models(fit_path: Path, eval_path: Path, columns: list[str]) -> list[Score]:
     """Fit an ECOD detector per model on ``fit_path`` and score ``eval_path``."""
     fit_models, fit_features, _ = load_checkpoints(fit_path, columns)
@@ -202,37 +266,18 @@ def score_models(fit_path: Path, eval_path: Path, columns: list[str]) -> list[Sc
         fit_mask = fit_models == model
         eval_mask = eval_models == model
         labels = eval_labels[eval_mask]
+
+        # Skip small cohorts whose tail estimates and top-k recall counts are unstable.
         if int(fit_mask.sum()) < MIN_DRIVES or int(labels.sum()) < MIN_FAILURES:
             continue
 
-        detector = ECOD()
-        detector.fit(fit_features[fit_mask])
-        model_eval_features = eval_features[eval_mask]
-        ecod_scores = np.asarray(detector.decision_function(model_eval_features), dtype=float)
-
-        # Invert log1p to recover non-negative SMART counter counts for Backblaze's rule baseline.
-        rule_counts = np.expm1(model_eval_features[:, rule_indices])
-        rule_flagged = (rule_counts > 0).any(axis=1)
-        counter_sum = rule_counts.sum(axis=1)
-
-        rule_flag_count = int(rule_flagged.sum())
-        budget_counts = [max(1, round(budget * len(labels))) for budget in BUDGETS]
-        top_at_rule_budget = rank_descending(ecod_scores)[:rule_flag_count]
-
-        scores.append(
-            Score(
-                model=str(model),
-                rows=int(eval_mask.sum()),
-                failures=int(labels.sum()),
-                flagged=rule_flag_count,
-                rule_caught=int(labels[rule_flagged].sum()),
-                ecod_caught=int(labels[top_at_rule_budget].sum()),
-                ecod_average_precision=average_precision(ecod_scores, labels),
-                sum_average_precision=average_precision(counter_sum, labels),
-                base_rate=float(labels.mean()),
-                ecod_caught_at=caught_at(ecod_scores, labels, budget_counts),
-                sum_caught_at=caught_at(counter_sum, labels, budget_counts),
-                flagged_at=budget_counts,
-            )
+        model_score = score_single_model(
+            model_name=str(model),
+            model_fit_features=fit_features[fit_mask],
+            model_eval_features=eval_features[eval_mask],
+            labels=labels,
+            rule_indices=rule_indices,
         )
+        scores.append(model_score)
+
     return scores
