@@ -83,10 +83,29 @@ class ModelLifetimes:
 
 
 def poisson_interval(count: int, level: float = 0.95) -> tuple[float, float]:
-    """Return the exact Garwood confidence interval for a Poisson ``count``."""
+    """Return the exact Garwood confidence interval for a Poisson ``count``.
+
+    Parameters:
+        count: Non-negative observed event count.
+        level: Two-sided confidence level in (0, 1), default 0.95.
+
+    Returns:
+        ``(low, high)`` bounds on the Poisson mean.
+
+    Examples:
+        poisson_interval(0) -> (0.0, ~3.689)
+        poisson_interval(10) -> (~4.795, ~18.390)
+    """
     alpha = 1.0 - level
-    low = 0.0 if count == 0 else float(chi2.ppf(alpha / 2, 2 * count) / 2)
+
+    # A Poisson mean cannot be negative, so zero observed events pins the lower bound at 0.0.
+    if count == 0:
+        low = 0.0
+    else:
+        low = float(chi2.ppf(alpha / 2, 2 * count) / 2)
+
     high = float(chi2.ppf(1 - alpha / 2, 2 * count + 2) / 2)
+
     return low, high
 
 
@@ -127,24 +146,31 @@ def fit_models(lifetimes: str, start_at_median: bool = False) -> list[DriveFit]:
         if drive_count < MIN_DRIVES or failure_count < MIN_FAILURES:
             continue
 
-        drive_years = float((cohort.exit_days - cohort.entry_days).sum() / DAYS_PER_YEAR)
+        elapsed_days = cohort.exit_days - cohort.entry_days
+        drive_years = float(elapsed_days.sum() / DAYS_PER_YEAR)
+
         # lifelines' default start collapsed four models near shape 0; median exit age with shape 1 is tested alongside.
-        initial_point = (
-            np.array([float(np.median(cohort.exit_days)), 1.0]) if start_at_median else None
-        )
+        if start_at_median:
+            median_exit_days = float(np.median(cohort.exit_days))
+            initial_point = np.array([median_exit_days, 1.0])
+        else:
+            initial_point = None
+
         fitter = WeibullFitter().fit(
             cohort.exit_days,
             event_observed=cohort.failed,
             entry=cohort.entry_days,
             initial_point=initial_point,
         )
+        annualized_rate = failure_count / drive_years
+
         fits.append(
             DriveFit(
                 model=model,
                 drives=drive_count,
                 failures=failure_count,
                 drive_years=drive_years,
-                afr=failure_count / drive_years,
+                afr=annualized_rate,
                 weibull_scale_days=float(fitter.lambda_),
                 weibull_shape=float(fitter.rho_),
             )
@@ -165,11 +191,13 @@ def evaluate(fits: list[DriveFit], lifetimes: str) -> list[Prediction]:
         if cohort is None:
             continue
 
-        drive_years = float(((cohort.exit_days - cohort.entry_days) / DAYS_PER_YEAR).sum())
+        elapsed_years = (cohort.exit_days - cohort.entry_days) / DAYS_PER_YEAR
+        drive_years = float(elapsed_years.sum())
         observed = int(cohort.failed.sum())
-        expected_weibull = float(
-            (cumulative_hazard(fit, cohort.exit_days) - cumulative_hazard(fit, cohort.entry_days)).sum()
-        )
+
+        exit_hazard = cumulative_hazard(fit, cohort.exit_days)
+        entry_hazard = cumulative_hazard(fit, cohort.entry_days)
+        expected_weibull = float((exit_hazard - entry_hazard).sum())
         expected_afr = float(fit.afr * drive_years)
         observed_low, observed_high = poisson_interval(observed)
         predictions.append(
