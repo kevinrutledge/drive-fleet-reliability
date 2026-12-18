@@ -1,22 +1,68 @@
 # drive-fleet-reliability
 
-A personal prototype of fleet reliability analysis on Backblaze Drive Stats, the public daily SMART record of the drives in Backblaze's data centers. It pairs a hazard model of failure by drive age with an unsupervised ECOD detector that ranks drives by failure risk, with both evaluated on a held-out year (Q3 2025 to Q2 2026) after development on Q1 2024 to Q2 2025.
+Unsupervised SMART anomaly ranking (ECOD) and survival hazard analysis across 10 quarters of Backblaze Drive Stats (Q1 2024 to Q2 2026).
 
-## Data Source
+---
 
-The analysis uses [Backblaze Drive Stats](https://www.backblaze.com/cloud-storage/resources/hard-drive-test-data). Backblaze asks users to cite it as the source, accept responsibility for how the data is used, and not sell the data itself. This repository stores no data (`data/` is ignored by git), and pipeline runs write results to `data/results/`.
+## 1. The Problem (Whiteboard First)
 
-## Results
+A storage fleet operator has hundreds of thousands of spinning disks reporting daily health counters (SMART attributes), yet can only pull and inspect a tiny fraction of drives each month before they fail.
 
-On the held-out year, Backblaze's constant annualized failure rate per drive model predicted failures better than a Weibull hazard by age (Poisson deviance 896 against 948). A split inside development agreed (140 against 257 for the Weibull model and 281 for age bands). Backblaze retires drives from about age six, and failure does not keep rising with age among the drives that remain (details in `docs/hazard.md`).
+- **What goes wrong with the obvious rule:** Backblaze's standard five-counter rule flags every drive where any of five error counters is above zero. On our held-out year, that flags **289,326 checkpoints** (0.83% precision) with no priority ordering, so a team with a 1% or 0.1% monthly review budget cannot tell which flagged drives to pull first.
+- **Two hidden traps in the raw data:** Older Seagate drives wrap their power-on hour counter (`SMART 9`) back to zero near 78,180 hours, which looks like corrupted telemetry if left raw; and Backblaze proactively retires healthy drives starting at age six, distorting age-based wear-out models.
 
-In the top 1% of month-end checkpoints on the held-out year, ECOD on the five SMART counters of Backblaze's rule (SMART 5, 187, 188, 197, and 198) caught 40.3% (38.7 to 42.0) of drives failing within 30 days, against 32.8% (31.2 to 34.4) for ranking by the sum of those counters. In the top 0.1%, ECOD caught 14.0% against 8.5% (details in `docs/detector.md`).
+```mermaid
+flowchart LR
+    A["10 Quarters Backblaze SMART\n(25-32M rows/quarter)"] --> B["Data Hygiene\nUnwrap SMART 9 >10k hr drops\n4,442 -> 117 dropped drives"]
+    B --> C["Chronological Splits\nFit: 2024 | Val: H1 2025\nHeld-out test: Q3 2025-Q2 2026"]
+    C --> D["Track A: Hazard Audit\nConstant AFR vs Weibull vs Age Bands"]
+    C --> E["Track B: Monthly Ranking\nPer-model ECOD vs Counter Sum\nTop 0.1% / 0.5% / 1.0% budgets"]
+```
 
-## Running it
+---
 
-The project uses Python 3.12 with `uv`, DuckDB, PyOD, and `lifelines`. Run the pipeline commands from `src/` with the project's interpreter (`../.venv/bin/python`). The `download` stage fetches the ten quarters from Q1 2024 to Q2 2026 (about 12 GB of zips) while skipping any already present, and `ingest` reduces each quarter to a Parquet table in about 45 seconds a quarter.
+## 2. Simplify (Baseline First)
 
-```sh
+Before adding complexity, both tracks anchor on the simplest defensible baseline:
+
+1. **Anomaly ranking baseline:** Sum the five SMART error counters (`SMART 5, 187, 188, 197, 198`) and inspect the highest sums first. The single modeling upgrade is **per-model ECOD** (Empirical-Cumulative-distribution-based Outlier Detection) on `log(1 + count)`: it estimates empirical tail rarity per drive model with zero failure labels and no hyperparameters to overfit.
+2. **Survival hazard baseline:** Predict next-period failures from each drive model's constant annualized failure rate (AFR), then test whether age-aware Weibull or age-band hazards beat it once late entry is modeled properly.
+
+---
+
+## 3. Presentable Evidence
+
+![ECOD failure recall across budgets and Backblaze healthy retirement wave](docs/figures/ecod-and-retirement.svg)
+
+Evaluated **once** on the held-out year (Q3 2025 to Q2 2026, 23 models for ECOD, 3,363 failures within 30 days, 0.18% base rate):
+
+| Check | Measured Result | Baseline | What It Means |
+| --- | ---: | ---: | --- |
+| Top 0.1% review budget (3,506 drives) | **14.0%** `[12.9%, 15.3%]` | 8.5% `[7.6%, 9.5%]` | ECOD catches **1.65x** more imminent failures inside the tightest tier |
+| Top 0.5% review budget (17,511 drives) | **31.7%** `[30.2%, 33.3%]` | 22.2% `[20.8%, 23.6%]` | **+9.5 pp** recall gain with non-overlapping 95% Wilson intervals |
+| Top 1.0% review budget (35,032 drives) | **40.3%** `[38.7%, 42.0%]` | 32.8% `[31.2%, 34.4%]` | Four in ten 30-day failures land in the top 1% ECOD band |
+| Mean average precision (mAP) | **0.089** | 0.064 | Ranking lift persists across the full score curve, not one cutoff |
+| Hazard test deviance (24 models, 4,599 failures) | **896** (Constant AFR) | 948 (Weibull) | Constant AFR won because aging drives retire healthy (95.1% at age 9) |
+
+---
+
+## 4. Expound & Collaborate (Failure Modes & Where to Zoom In)
+
+- **Circular evaluation caught on validation:** Comparing ECOD to Backblaze's yes/no rule at the rule's own flag count tied both at **76.5%** tautologically because all-zero drives receive ECOD's minimum score. Switching to fixed monthly review budgets (0.1%, 0.5%, 1.0%) revealed the ranking gain ([docs/detector.md](docs/detector.md)).
+- **Feature selection before test:** Adding `SMART 199` and `SMART 12` lowered validation recall at every budget (41.2% -> 38.7% at top 1%), so the five core counters were locked before scoring the held-out year.
+- **Explicit limits:** The fleet is mostly spinning HDDs rather than SSD firmware error-management counters, and one operator's retirement schedule shapes old-age survival ([docs/hazard.md](docs/hazard.md)).
+- **Zoom in together:**
+  - Interactive budget and per-model explorer: [krutledge.com/apps/drive-fleet-reliability/](https://krutledge.com/apps/drive-fleet-reliability/)
+  - Full ECOD protocol and Wilson intervals: [docs/detector.md](docs/detector.md)
+  - Survival modeling and SMART 9 unwrapping: [docs/hazard.md](docs/hazard.md) · [src/lifetimes.py](src/lifetimes.py)
+
+---
+
+## Running & Verifying Locally
+
+Data comes from [Backblaze Drive Stats](https://www.backblaze.com/cloud-storage/resources/hard-drive-test-data) (`data/` is git-ignored; `download` fetches ~12 GB of zips and `ingest` writes Parquet in ~45s/quarter).
+
+```bash
 # Pipeline stages (run from src/)
 ../.venv/bin/python -m main download
 ../.venv/bin/python -m main ingest
@@ -26,14 +72,13 @@ The project uses Python 3.12 with `uv`, DuckDB, PyOD, and `lifelines`. Run the p
 ../.venv/bin/python detect_run.py choose
 ../.venv/bin/python detect_run.py test
 
-# Tests and checks
+# Regenerate figure and run verification gates
+uv run python scripts/render_figure.py
 uv run python -m pytest
 uv run ruff check
 uv run mypy
 ```
 
-`lifetimes` builds the development per-drive table, `hazard` fits the hazard models on development and scores the held-out year once, and `validate.py` compares the hazard candidates on a split inside development. `detect_run.py choose` chooses the detector's features on a development split and records the choice, and `detect_run.py test` scores that choice once on the held-out year.
+## License
 
-## Limits
-
-The dataset is mostly hard drives, and the analysis uses SMART counters rather than SSD firmware error-management counts. One fleet's practice of retiring drives also shapes the old ages.
+MIT. See [LICENSE](LICENSE).
