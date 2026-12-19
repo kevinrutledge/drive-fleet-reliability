@@ -53,7 +53,7 @@ Every age-aware model over-predicted next-period failures by about **16%**, and 
 Two candidate explanations for the remaining error have not been tested:
 
 - **Calendar-time decline within age bands:** Failure rates may fall over calendar time within an age band. Comparing each band's rate between the two halves of **2024** would test whether rates decline over calendar time.
-- **Period-to-period overdispersion:** Per-model rates may move between periods by more than Poisson noise, since the constant rate falls inside the exact Poisson interval for only about half the models in both checks (**9 of 24** and **10 of 21**). Measuring overdispersion across quarters would test whether per-model rates vary beyond Poisson noise.
+- **Cross-period overdispersion:** Per-model rates may move between periods by more than Poisson noise, since the constant rate falls inside the exact Poisson interval for only about half the models in both checks (**9 of 24** and **10 of 21**). Measuring overdispersion across quarters would test whether per-model rates vary beyond Poisson noise.
 
 ## Limits of the Data
 
