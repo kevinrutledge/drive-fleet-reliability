@@ -32,7 +32,11 @@ Before adding complexity, both tracks anchor on the simplest defensible baseline
 
 ## 3. Presentable Evidence
 
-![ECOD failure recall across budgets and Backblaze healthy retirement wave](docs/figures/ecod-and-retirement.svg)
+<p align="center">
+  <img src="docs/figures/ecod-and-retirement.svg" alt="Held-out ECOD failure recall across review budgets compared against SMART counter sum and Backblaze healthy drive retirements by age" width="820" />
+  <br />
+  <em>Fig. 1. Held-out 30-day failure recall for per-model ECOD vs. SMART counter sum across top review budgets (left) and healthy drive retirement share by age band (right).</em>
+</p>
 
 Evaluated **once** on the held-out year (Q3 2025 to Q2 2026, 23 models for ECOD, 3,363 failures within 30 days, 0.18% base rate):
 
